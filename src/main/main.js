@@ -448,6 +448,10 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     createWindow();
     updater.initAutoUpdate(() => mainWindow);
+    // YouTube cambia gli extractor spesso: aggiorna yt-dlp in background
+    // (copia scrivibile in data/) così i download non restano fermi a una
+    // versione bundled vecchia tra un rilascio e l'altro dell'app.
+    youtube.maybeUpdateYtDlp().catch(() => {});
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

@@ -32,7 +32,14 @@ html, body {
 }
 .topbar h1 { font-size: 18px; margin: 0; font-weight: 600; }
 .song-name { color: var(--text); font-size: 13px; flex: 1; }
-.status { color: var(--muted); font-size: 12px; }
+.status {
+  color: var(--muted);
+  font-size: 12px;
+  max-width: min(42vw, 520px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* Resource-saturation indicators: two compact meters (app CPU %, audio-engine
    load) that turn amber/red as the machine or the audio thread gets stressed. */

@@ -22,7 +22,16 @@ function modelPath(name) {
 // Bundled tools are `ffmpeg.exe`/`yt-dlp.exe` on Windows, `ffmpeg`/`yt-dlp` elsewhere.
 const EXE = process.platform === 'win32' ? '.exe' : '';
 const ffmpegPath = () => binPath('ffmpeg' + EXE);
-const ytDlpPath = () => binPath('yt-dlp' + EXE);
+const bundledYtDlpPath = () => binPath('yt-dlp' + EXE);
+// Writable copy: extraResources is read-only in the AppImage (and may be
+// replaced by the NSIS updater), while YouTube breaks yt-dlp between app
+// releases. youtube.js copies the bundled binary here and self-updates it.
+const userYtDlpPath = () => path.join(dataDir(), 'bin', 'yt-dlp' + EXE);
+function ytDlpPath() {
+  const user = userYtDlpPath();
+  try { if (fs.existsSync(user)) return user; } catch { /* fall through */ }
+  return bundledYtDlpPath();
+}
 
 // Writable data dir for the AI model, stem cache and per-song settings.
 // Packaged (Windows installer / Linux AppImage): a stable per-user dir
@@ -47,10 +56,13 @@ function cacheDir(sub) {
 }
 
 module.exports = {
+  EXE,
   resourceRoot,
   binPath,
   modelPath,
   ffmpegPath,
+  bundledYtDlpPath,
+  userYtDlpPath,
   ytDlpPath,
   dataDir,
   cacheDir

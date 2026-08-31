@@ -361,7 +361,10 @@ function videoPause() {
   els.videoEl.pause();
 }
 
-function setStatus(msg) { els.status.textContent = msg; }
+function setStatus(msg) {
+  els.status.textContent = msg;
+  els.status.title = msg || '';
+}
 function updatePlayBtn() { els.playBtn.textContent = player.isPlaying ? '⏸' : '▶'; }
 
 function render() {
