@@ -20,7 +20,7 @@ I binari nativi `ffmpeg` e `yt-dlp` **non sono nel repo** (ffmpeg supera il limi
 
 In esecuzione l'app copia `yt-dlp` in `data/bin/` (scrivibile) e lo auto-aggiorna da GitHub circa ogni 12 ore: YouTube rompe gli extractor tra un rilascio e l'altro, e la copia bundled in `resources/` è in sola lettura nell'AppImage.
 
-Su Windows lo script scarica anche `vc_redist.x64.exe` in `build/`: `build/installer.nsh` lo bundla nell'installer NSIS e lo esegue in silent (solo se il runtime VC++ 2015-2022 x64 non è già presente) — serve a `onnxruntime-node`, che senza `vcruntime140.dll`/`msvcp140.dll` fallisce all'avvio su un Windows appena installato.
+Su Windows lo script scarica anche `vc_redist.x64.exe` in `build/`: `build/installer.nsh` lo bundla nell'installer NSIS e lo esegue in silent (solo se manca un runtime VC++ 2017+ x64, cioè `Minor >= 10` — il 2015 da solo non basta). Serve a `onnxruntime-node`. In più `scripts/after-pack.cjs` copia le DLL di onnxruntime e un runtime VC++ *app-local* accanto all'exe, così l'app parte anche se l'installazione di sistema è saltata (UAC negato, PC senza admin). `onnxruntime-node` viene caricato solo al momento della separazione stem, non all'avvio.
 
 ## Struttura
 

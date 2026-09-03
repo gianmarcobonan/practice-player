@@ -11,7 +11,47 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const os = require('os');
-const ort = require('onnxruntime-node');
+
+// Lazy-loaded. A top-level require('onnxruntime-node') crashes the whole
+// Electron main process on Windows when a dependent DLL is missing (VC++
+// runtime, or onnxruntime.dll not on the DLL search path). Cache reads,
+// downloads and playback must keep working without it.
+let ort = null;
+
+function unpackedAsar(p) {
+  const needle = `${path.sep}app.asar${path.sep}`;
+  return p.includes(needle) ? p.replace(needle, `${path.sep}app.asar.unpacked${path.sep}`) : p;
+}
+
+// Windows dlopen uses a \\?\ path, which makes LoadLibrary ignore sibling
+// DLLs of the .node file. Prepending the native bin dir to PATH is what
+// actually finds onnxruntime.dll (the packaged build also copies those DLLs
+// next to the exe — see scripts/after-pack.cjs).
+function prepareOrtNativePath() {
+  if (process.platform !== 'win32') return;
+  let pkg;
+  try { pkg = require.resolve('onnxruntime-node/package.json'); } catch { return; }
+  const binDir = unpackedAsar(path.join(path.dirname(pkg), 'bin', 'napi-v3', process.platform, process.arch));
+  if (!fs.existsSync(binDir)) return;
+  const parts = (process.env.PATH || '').split(path.delimiter);
+  if (!parts.includes(binDir)) process.env.PATH = binDir + path.delimiter + (process.env.PATH || '');
+}
+
+function loadOrt() {
+  if (ort) return ort;
+  prepareOrtNativePath();
+  try {
+    ort = require('onnxruntime-node');
+  } catch (err) {
+    const hint = process.platform === 'win32'
+      ? 'Su Windows serve il Microsoft Visual C++ Redistributable (x64). Installalo da https://aka.ms/vs/17/release/vc_redist.x64.exe e riavvia l\'app.'
+      : String((err && err.message) || err);
+    const wrapped = new Error('Impossibile avviare il motore di separazione stem. ' + hint);
+    wrapped.cause = err;
+    throw wrapped;
+  }
+  return ort;
+}
 
 // Leave a couple of CPU cores free so playback/UI stay smooth while separating.
 const INFER_THREADS = Math.max(1, (os.cpus()?.length || 4) - 2);
@@ -88,6 +128,7 @@ const sessionCache = new Map(); // key: modelDir|id -> InferenceSession[]
 async function loadSessions(modelDir, model) {
   const key = modelDir + '|' + model.id;
   if (sessionCache.has(key)) return sessionCache.get(key);
+  const runtime = loadOrt();
   const opts = {
     executionProviders: ['cpu'],
     graphOptimizationLevel: 'all',
@@ -96,7 +137,7 @@ async function loadSessions(modelDir, model) {
   };
   const sessions = [];
   for (const f of model.files) {
-    sessions.push(await ort.InferenceSession.create(path.join(modelDir, f.name), opts));
+    sessions.push(await runtime.InferenceSession.create(path.join(modelDir, f.name), opts));
   }
   sessionCache.set(key, sessions);
   return sessions;
@@ -105,7 +146,8 @@ async function loadSessions(modelDir, model) {
 // Run one chunk through the model and return the S sources as a single
 // Float32Array laid out [src0 ch0 N | src0 ch1 N | src1 ch0 N | ...].
 async function runChunkStems(sessions, model, input) {
-  const tensor = new ort.Tensor('float32', input, [1, CH, N]);
+  const runtime = loadOrt();
+  const tensor = new runtime.Tensor('float32', input, [1, CH, N]);
   if (model.type === 'single') {
     const res = await sessions[0].run({ [IN_NAME]: tensor });
     return res[OUT_NAME].data; // already [1, S, 2, N] flattened = S*CH*N

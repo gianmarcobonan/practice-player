@@ -24,8 +24,13 @@ files:
   - "!src/renderer/worklet/**"
 
 # onnxruntime-node ships native binaries that must live outside the asar.
+# Also unpack any leftover .node/.dll so LoadLibrary can map them from disk.
 asarUnpack:
   - "**/node_modules/onnxruntime-node/**"
+  - "**/*.{node,dll}"
+
+# Windows: copy onnxruntime + VC++ runtime DLLs next to the exe (see script).
+afterPack: scripts/after-pack.cjs
 
 # AI models are the same on every platform (shipped unpacked next to the app).
 # Native binaries live in per-platform folders and are added via per-platform
