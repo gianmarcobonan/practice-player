@@ -83,15 +83,18 @@ function findFile(dir, name) {
   return null;
 }
 
-// Extract an archive into a destination folder. Uses Expand-Archive on Windows,
+// Extract an archive into a destination folder. On Windows uses the system
+// bsdtar (System32	ar.exe, reads .zip): Expand-Archive broke on the GitHub
+// windows runners (PowerShell 7 Archive module, "ExtractToDirectory" overload),
+// and a plain `tar` could resolve to Git's GNU tar, which can't read zip.
 // unzip for .zip on POSIX (macOS ships it by default), tar for everything else
 // (tar handles .tar.xz on Linux). Defaults to the shared tmpDir when no dest given.
 function extract(archive, dest = tmpDir) {
   const isZip = archive.toLowerCase().endsWith('.zip');
   let r;
   if (IS_WIN) {
-    r = spawnSync('powershell', ['-NoProfile', '-Command',
-      `Expand-Archive -Path "${archive}" -DestinationPath "${dest}" -Force`], { stdio: 'inherit' });
+    const tar = path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'tar.exe');
+    r = spawnSync(tar, ['-xf', archive, '-C', dest], { stdio: 'inherit' });
   } else if (isZip) {
     r = spawnSync('unzip', ['-o', '-q', archive, '-d', dest], { stdio: 'inherit' });
   } else {
