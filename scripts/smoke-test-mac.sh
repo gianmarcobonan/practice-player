@@ -3,7 +3,7 @@
 # Per ogni .dmg in dist/:
 #  1) monta il DMG in modo read-only
 #  2) trova il bundle .app dentro
-#  3) verifica presenza di ffmpeg, yt-dlp e models/ dentro Contents/Resources
+#  3) verifica presenza di ffmpeg e yt-dlp dentro Contents/Resources (i modelli AI si scaricano al primo uso)
 #  4) controlla che ffmpeg e l'eseguibile principale siano dell'architettura
 #     attesa (dedotta dal suffisso del filename: -x64 -> x86_64, -arm64 -> arm64)
 #  5) esegue ffmpeg -version e yt-dlp --version per assicurarsi che partano
@@ -52,10 +52,8 @@ for dmg in "${dmgs[@]}"; do
 
   ffmpeg="$app/Contents/Resources/bin/ffmpeg"
   ytdlp="$app/Contents/Resources/bin/yt-dlp"
-  models="$app/Contents/Resources/models"
   [ -x "$ffmpeg" ] || fail "manca (o non eseguibile) $ffmpeg"
   [ -x "$ytdlp" ]  || fail "manca (o non eseguibile) $ytdlp"
-  [ -d "$models" ] || fail "manca $models"
 
   ffmpeg_info=$(file "$ffmpeg")
   echo "ffmpeg -> $ffmpeg_info"
