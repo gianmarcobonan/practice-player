@@ -534,7 +534,7 @@ function updateAudioMeter(m) {
 async function ensureDrumsStemLoaded() {
   if (!currentFilePath) return;
   if (player.hasDrumsStem && player.hasDrumsStem()) return;
-  if (els.separateBtn.disabled) return; // separation already running
+  if (separating) return; // separation already running
   setStatus('separo la batteria per bloccarla dal pitch (può richiedere qualche minuto)…');
   await separateStems();
 }
@@ -699,10 +699,20 @@ function gatherSettings() {
 function scheduleSave() {
   if (applying || !currentFilePath) return;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => window.api.saveSettings(currentFilePath, gatherSettings()), 500);
+  saveTimer = setTimeout(() => { saveTimer = null; window.api.saveSettings(currentFilePath, gatherSettings()); }, 500);
+}
+
+// Write a pending save now, before switching track: otherwise it would be lost,
+// or fire later and store this song's state under the next song's path.
+function flushSave() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (currentFilePath && !applying) window.api.saveSettings(currentFilePath, gatherSettings());
 }
 
 async function applySettings(s) {
+  const wasApplying = applying;
   applying = true;
   try {
     state.semitones = s.semitones || 0;
@@ -735,7 +745,7 @@ async function applySettings(s) {
     applyMetroVolume(s.metro && s.metro.volume != null ? s.metro.volume : metroVolPref);
     savedStemState = Array.isArray(s.stemState) ? s.stemState : null;
   } finally {
-    applying = false;
+    applying = wasApplying;
   }
 }
 
@@ -757,14 +767,18 @@ function fmtEta(sec) {
   return `~${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, '0')}s rimanenti`;
 }
 
+let separating = false;
 async function separateStems() {
-  if (!currentFilePath) return;
+  if (!currentFilePath || separating) return;
+  separating = true;
+  const filePath = currentFilePath;
   try {
     els.separateBtn.disabled = true;
     sepStart = 0;
     setStemBar(0, 'avvio separazione…', true);
     setStatus('separazione in corso…');
-    const payload = await window.api.separateStems(currentFilePath, currentModel);
+    const payload = await window.api.separateStems(filePath, currentModel);
+    if (currentFilePath !== filePath) { hideStemBar(); return; } // user switched track meanwhile
     await player.loadStems(payload);
     loadedStemModel = payload.model || currentModel;
     buildMixer(payload.sources);
@@ -777,6 +791,7 @@ async function separateStems() {
     setStatus('errore separazione: ' + err.message);
     console.error('STEM_ERROR', err);
   } finally {
+    separating = false;
     els.separateBtn.disabled = false;
   }
 }
@@ -841,6 +856,10 @@ window.api.onStemProgress((p) => {
 });
 
 async function loadPath(filePath, presetSettings) {
+  flushSave();
+  // No autosave while the new track loads: the UI still holds the old song's
+  // state, which must not be written under the new path.
+  applying = true;
   try {
     setStatus('decodifica in corso…');
     els.transport.classList.add('busy');
@@ -885,6 +904,7 @@ async function loadPath(filePath, presetSettings) {
     savedStemState = null;
     const saved = presetSettings || await window.api.getSettings(filePath);
     if (saved) { await applySettings(saved); console.log('SETTINGS_RESTORED'); }
+    applying = false;
 
     // Auto-normalize (if enabled) overrides any saved/default volume so every
     // track plays at a consistent level without manual adjustment.
@@ -924,6 +944,7 @@ async function loadPath(filePath, presetSettings) {
     setStatus('errore: ' + err.message);
     console.error('LOAD_ERROR', err);
   } finally {
+    applying = false;
     els.transport.classList.remove('busy');
   }
 }
@@ -938,6 +959,7 @@ async function openFile() {
 // lives on disk, so nothing is lost — this just clears the workspace so a
 // fresh media/project can be loaded from scratch.
 function newProject() {
+  flushSave();
   try { player.pause(); } catch {}
   videoPause();
   hasVideo = false;

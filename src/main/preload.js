@@ -3,9 +3,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 // Minimal, explicit API surface exposed to the renderer.
-// Channels are added in later phases (file open, decode, youtube, separate, settings).
 contextBridge.exposeInMainWorld('api', {
-  ping: () => ipcRenderer.invoke('app:ping'),
   version: () => ipcRenderer.invoke('app:version'),
 
   // Audio loading

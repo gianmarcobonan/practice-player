@@ -6,8 +6,9 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const sep = require('../src/main/services/separate');
+const MODEL = require('../src/main/services/models').getModel(process.env.PP_MODEL);
 
-const MODEL_DIR = process.env.PP_MODEL_DIR || path.resolve('data/models');
+const MODEL_DIR = process.env.PP_MODEL_DIR || path.resolve('data/models', MODEL.id);
 const FFMPEG = path.resolve('bin/ffmpeg.exe');
 
 function decode(file) {
@@ -29,14 +30,13 @@ function rms(a) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * a[i]
   const mode = process.argv[2];
   if (mode === 'download') {
     let last = '';
-    await sep.ensureModels(MODEL_DIR, (p) => {
-      const msg = `${p.stem} ${(p.frac * 100).toFixed(0)}%`;
+    await sep.ensureModels(MODEL_DIR, MODEL, (p) => {
+      const msg = `file ${p.fileIndex + 1}/${p.nFiles} ${(p.frac * 100).toFixed(0)}%`;
       if (msg !== last) { process.stdout.write('\r' + msg.padEnd(30)); last = msg; }
     });
     console.log('\nMODEL READY in ' + MODEL_DIR);
-    const f = path.join(MODEL_DIR, 'htdemucs_6s_fp16weights.onnx');
-    console.log(`  htdemucs_6s: ${(fs.statSync(f).size / 1e6).toFixed(1)} MB`);
-    console.log('  sources: ' + sep.SOURCES.join(', '));
+    for (const f of MODEL.files) console.log(`  ${f.name}: ${(fs.statSync(path.join(MODEL_DIR, f.name)).size / 1e6).toFixed(1)} MB`);
+    console.log('  sources: ' + MODEL.sources.join(', '));
     return;
   }
   if (mode === 'run') {
@@ -44,7 +44,7 @@ function rms(a) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * a[i]
     const { channels, total } = decode(file);
     console.log(`decoded ${total} frames (${(total / 44100).toFixed(1)}s)`);
     const t0 = Date.now();
-    const stems = await sep.separateChannels(channels, total, MODEL_DIR, (p) => {
+    const stems = await sep.separateChannels(channels, total, MODEL_DIR, MODEL, (p) => {
       if (p.phase === 'separate' && p.index === 0)
         process.stdout.write(`\rchunk ${p.chunk + 1}/${p.nChunks}`.padEnd(20));
     });
@@ -54,7 +54,7 @@ function rms(a) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * a[i]
     // Per-stem RMS + reconstruction error (sum of stems vs original mix).
     let anyNaN = false;
     const sumL = new Float32Array(total), sumR = new Float32Array(total);
-    for (const s of sep.SOURCES) {
+    for (const s of MODEL.sources) {
       const [L, R] = stems[s];
       console.log(`  ${s}: rmsL=${rms(L).toFixed(4)} rmsR=${rms(R).toFixed(4)}`);
       for (let k = 0; k < total; k++) { sumL[k] += L[k]; sumR[k] += R[k]; if (Number.isNaN(L[k])) anyNaN = true; }

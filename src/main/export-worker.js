@@ -37,6 +37,7 @@ function ffmpegEncode(args, ffmpegPath, outDurationSec) {
 process.parentPort.on('message', async (e) => {
   const job = e.data || {};
   const { filePath, ffmpegPath, wasmPath, cacheDir, useStems, settings, mode, outPath, tmpDir } = job;
+  const raw = path.join(tmpDir, 'export-audio.f32');
   try {
     // 1) Build the source mix (stems with their gains, or the original audio).
     progress('prepare', 0);
@@ -66,7 +67,6 @@ process.parentPort.on('message', async (e) => {
 
     // 3) Write raw interleaved f32 for ffmpeg, then encode.
     fs.mkdirSync(tmpDir, { recursive: true });
-    const raw = path.join(tmpDir, 'export-audio.f32');
     fs.writeFileSync(raw, Buffer.from(rendered.interleaved.buffer, rendered.interleaved.byteOffset, rendered.interleaved.byteLength));
     const outDur = rendered.frames / rendered.sampleRate;
 
@@ -117,6 +117,8 @@ process.parentPort.on('message', async (e) => {
     try { fs.unlinkSync(raw); } catch {}
     post({ type: 'done', outPath });
   } catch (err) {
+    // Clean up before posting: the main process kills this worker on any reply.
+    try { fs.unlinkSync(raw); } catch {}
     post({ type: 'error', message: String((err && err.message) || err) });
   }
 });

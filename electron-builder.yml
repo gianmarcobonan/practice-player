@@ -32,14 +32,9 @@ asarUnpack:
 # Windows: copy onnxruntime + VC++ runtime DLLs next to the exe (see script).
 afterPack: scripts/after-pack.cjs
 
-# AI models are the same on every platform (shipped unpacked next to the app).
 # Native binaries live in per-platform folders and are added via per-platform
 # extraResources below (Mac needs a different binary per arch, Win/Linux share
-# one bin/ each).
-extraResources:
-  - from: models
-    to: models
-    filter: ["**/*"]
+# one bin/ each). AI models are downloaded at first use into the user data dir.
 
 win:
   target:

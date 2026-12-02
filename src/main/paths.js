@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const { app } = require('electron');
 
-// Root that contains the `bin/` and `models/` folders.
+// Root that contains the `bin/` folder.
 // - packaged: extraResources puts them under process.resourcesPath
 // - dev: they live at the project root (two levels up from src/main)
 function resourceRoot() {
@@ -13,10 +13,6 @@ function resourceRoot() {
 
 function binPath(name) {
   return path.join(resourceRoot(), 'bin', name);
-}
-
-function modelPath(name) {
-  return path.join(resourceRoot(), 'models', name);
 }
 
 // Bundled tools are `ffmpeg.exe`/`yt-dlp.exe` on Windows, `ffmpeg`/`yt-dlp` elsewhere.
@@ -49,21 +45,13 @@ function dataDir() {
   return dir;
 }
 
-function cacheDir(sub) {
-  const dir = path.join(dataDir(), 'cache', sub || '');
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
 module.exports = {
   EXE,
   resourceRoot,
   binPath,
-  modelPath,
   ffmpegPath,
   bundledYtDlpPath,
   userYtDlpPath,
   ytDlpPath,
-  dataDir,
-  cacheDir
+  dataDir
 };

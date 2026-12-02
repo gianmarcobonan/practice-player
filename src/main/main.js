@@ -26,14 +26,22 @@ function cacheKeyFor(filePath) {
 // SAME for a file and any identical copy — e.g. the original song and the media
 // re-extracted from a .ppx. Used to key the stem cache so reopening a project
 // reuses the stems already separated (no re-separation), and so export finds them.
-function contentKeyFor(filePath) {
-  return new Promise((resolve, reject) => {
-    const h = crypto.createHash('sha1');
-    const s = fs.createReadStream(filePath);
-    s.on('data', (d) => h.update(d));
-    s.on('end', () => resolve(h.digest('hex').slice(0, 16)));
-    s.on('error', reject);
-  });
+// Memoized per path+size+mtime: hashing a large video takes seconds and is
+// needed several times per load/save.
+const contentKeys = new Map();
+async function contentKeyFor(filePath) {
+  const st = await fs.promises.stat(filePath);
+  const id = `${filePath}|${st.size}|${st.mtimeMs}`;
+  if (!contentKeys.has(id)) {
+    contentKeys.set(id, new Promise((resolve, reject) => {
+      const h = crypto.createHash('sha1');
+      const s = fs.createReadStream(filePath);
+      s.on('data', (d) => h.update(d));
+      s.on('end', () => resolve(h.digest('hex').slice(0, 16)));
+      s.on('error', reject);
+    }).catch((e) => { contentKeys.delete(id); throw e; }));
+  }
+  return contentKeys.get(id);
 }
 
 // The stem cache is keyed by media content AND model id (different models give
@@ -48,6 +56,30 @@ async function chordsCachePath(filePath) {
   const dir = path.join(dataDir(), 'cache', 'chords');
   fs.mkdirSync(dir, { recursive: true });
   return path.join(dir, (await contentKeyFor(filePath)) + '.json');
+}
+
+// shortcut: age-only prune (unused for 60 days), no size cap; add a cap if disks still fill up.
+// Stem caches (~500 MB per song) and media extracted from .ppx files are
+// rebuilt on demand, so deleting old ones loses nothing. Downloads are left alone.
+const CACHE_MAX_AGE_MS = 60 * 24 * 60 * 60 * 1000;
+async function pruneOldCache() {
+  for (const root of [path.join(dataDir(), 'cache', 'stems'), path.join(dataDir(), 'projects')]) {
+    let names = [];
+    try { names = await fs.promises.readdir(root); } catch { continue; }
+    for (const n of names) {
+      const d = path.join(root, n);
+      try {
+        if (Date.now() - (await fs.promises.stat(d)).mtimeMs > CACHE_MAX_AGE_MS) {
+          await fs.promises.rm(d, { recursive: true, force: true });
+        }
+      } catch { /* in use or gone — skip */ }
+    }
+  }
+}
+
+// Mark a cache folder as just used, so pruneOldCache keeps it.
+function touchDir(d) {
+  try { const now = new Date(); fs.utimesSync(d, now, now); } catch {}
 }
 
 function readChordsCache(cachePath) {
@@ -77,14 +109,20 @@ async function packStemsFromCache(mediaPath, modelId, onProgress) {
 
 // Decode stems embedded in a .ppx back into the stem cache, so the normal
 // separation flow finds them (instant) instead of re-running the model.
+// The .ppx header may come from someone else: the model id and stem names are
+// checked against the known model so they can never become paths outside the cache.
 async function unpackStemsToCache(mediaPath, stems, onProgress) {
-  const cacheDir = await stemCacheDir(mediaPath, stems.model || models.DEFAULT_MODEL);
+  const model = models.getModel(stems.model);
+  const cacheDir = await stemCacheDir(mediaPath, model.id);
   if (separate.readCache(cacheDir)) return; // already present
+  const sources = (stems.sources || []).filter((s) => model.sources.includes(s));
+  const blobs = stems.blobs.filter((b) => sources.includes(b.name));
+  if (!Number.isInteger(stems.total) || stems.total <= 0 || !blobs.length || blobs.length !== sources.length) throw new Error('stem del progetto non validi');
   fs.mkdirSync(cacheDir, { recursive: true });
   const bytes = stems.total * 2 * 4; // interleaved stereo f32
-  for (let bi = 0; bi < stems.blobs.length; bi++) {
-    const blob = stems.blobs[bi];
-    if (onProgress) onProgress({ step: bi + 1, total: stems.blobs.length });
+  for (let bi = 0; bi < blobs.length; bi++) {
+    const blob = blobs[bi];
+    if (onProgress) onProgress({ step: bi + 1, total: blobs.length });
     let f32 = await stemsPack.decodeOpus(ffmpegPath(), blob.buffer);
     // Opus resampling can drift by a few samples — force exactly `total` frames.
     if (f32.length > bytes) f32 = f32.subarray(0, bytes);
@@ -92,7 +130,7 @@ async function unpackStemsToCache(mediaPath, stems, onProgress) {
     fs.writeFileSync(path.join(cacheDir, `${blob.name}.f32`), f32);
   }
   fs.writeFileSync(path.join(cacheDir, 'meta.json'),
-    JSON.stringify({ total: stems.total, sr: stems.sr, sources: stems.sources }));
+    JSON.stringify({ total: stems.total, sr: stems.sr, sources }));
 }
 
 // Extract a real file path from an argv array (used for the .ppx file
@@ -110,7 +148,6 @@ function fileArg() {
 }
 
 // --- Basic IPC ---
-ipcMain.handle('app:ping', () => 'pong');
 ipcMain.handle('app:version', () => ({
   app: app.getVersion(),
   electron: process.versions.electron,
@@ -161,24 +198,21 @@ ipcMain.handle('settings:set', (_e, filePath, data) => {
   } catch { return false; }
 });
 
-// Run the separation in a utilityProcess so the heavy ONNX inference never
-// blocks the main process (UI and audio stay responsive). Resolves when the
-// worker has written the disk cache; progress is forwarded to the renderer.
-function runSeparationWorker(job, onProgress) {
+// Run heavy work (separation, chord analysis, export) in a utilityProcess so it
+// never blocks the main process. One job message in; progress is forwarded and
+// the promise resolves with the worker's final 'done' message.
+function runWorker(script, job, onProgress) {
   return new Promise((resolve, reject) => {
-    const child = utilityProcess.fork(path.join(__dirname, 'separate-worker.js'));
+    const child = utilityProcess.fork(path.join(__dirname, script));
     let settled = false;
     const finish = (fn, arg) => { if (settled) return; settled = true; try { child.kill(); } catch {} fn(arg); };
-
     child.on('message', (msg) => {
       if (!msg) return;
       if (msg.type === 'progress') onProgress(msg.payload);
-      else if (msg.type === 'done') finish(resolve);
-      else if (msg.type === 'error') finish(reject, new Error(msg.message || 'separazione fallita'));
+      else if (msg.type === 'done') finish(resolve, msg);
+      else if (msg.type === 'error') finish(reject, new Error(msg.message || `${script} fallito`));
     });
-    child.on('exit', (code) => {
-      if (!settled) finish(reject, new Error(`worker terminato (codice ${code})`));
-    });
+    child.on('exit', (code) => { if (!settled) finish(reject, new Error(`${script} terminato (codice ${code})`)); });
     child.postMessage(job);
   });
 }
@@ -186,23 +220,7 @@ function runSeparationWorker(job, onProgress) {
 ipcMain.handle('models:list', () => models.publicList());
 
 // --- Chord + key detection ---
-// Runs the analysis in a utilityProcess (mirrors the separation flow); caches
-// the result by media content hash so re-loads and .ppx re-opens are instant.
-function runChordsWorker(job, onProgress) {
-  return new Promise((resolve, reject) => {
-    const child = utilityProcess.fork(path.join(__dirname, 'chords-worker.js'));
-    let settled = false;
-    const finish = (fn, arg) => { if (settled) return; settled = true; try { child.kill(); } catch {} fn(arg); };
-    child.on('message', (msg) => {
-      if (!msg) return;
-      if (msg.type === 'progress') onProgress(msg.payload);
-      else if (msg.type === 'done') finish(resolve, msg.result);
-      else if (msg.type === 'error') finish(reject, new Error(msg.message || 'analisi accordi fallita'));
-    });
-    child.on('exit', (code) => { if (!settled) finish(reject, new Error(`worker accordi terminato (codice ${code})`)); });
-    child.postMessage(job);
-  });
-}
+// Cached by media content hash so re-loads and .ppx re-opens are instant.
 
 ipcMain.handle('chords:analyze', async (evt, filePath) => {
   if (!filePath || !fs.existsSync(filePath)) throw new Error('Nessun file da analizzare.');
@@ -210,7 +228,7 @@ ipcMain.handle('chords:analyze', async (evt, filePath) => {
   const cached = readChordsCache(cachePath);
   if (cached && cached.chords && cached.key) return cached;
 
-  const result = await runChordsWorker(
+  const { result } = await runWorker('chords-worker.js',
     { filePath, ffmpegPath: ffmpegPath() },
     (p) => evt.sender.send('chords:progress', p)
   );
@@ -224,13 +242,14 @@ ipcMain.handle('stem:separate', async (evt, filePath, modelId) => {
   const cacheDir = await stemCacheDir(filePath, model.id);
 
   if (!separate.readCache(cacheDir)) {
-    await runSeparationWorker(
+    await runWorker('separate-worker.js',
       { filePath, ffmpegPath: ffmpegPath(), modelDir, cacheDir, model },
       (p) => evt.sender.send('stem:progress', p)
     );
   }
 
   const cached = separate.readCache(cacheDir);
+  touchDir(cacheDir);
   return { sources: cached.sources, total: cached.total, sampleRate: cached.sr, stems: cached.stems, model: model.id };
 });
 
@@ -276,6 +295,7 @@ ipcMain.handle('project:open', async (evt, ppxPath) => {
     p = res.filePaths[0];
   }
   const { mediaPath, settings, stems, chords: embeddedChords } = await project.load(p, path.join(dataDir(), 'projects'));
+  touchDir(path.dirname(mediaPath));
   // Restore embedded stems into the cache so opening the project loads them
   // instantly (no re-separation), on this or any other machine.
   if (stems) {
@@ -288,25 +308,10 @@ ipcMain.handle('project:open', async (evt, ppxPath) => {
     try { fs.writeFileSync(await chordsCachePath(mediaPath), JSON.stringify(embeddedChords)); }
     catch (e) { console.error('CHORDS_UNPACK_ERROR', e); }
   }
-  return { mediaPath, settings, projectPath: p, hasStems: !!stems, stemModel: stems ? (stems.model || models.DEFAULT_MODEL) : null };
+  return { mediaPath, settings, projectPath: p, hasStems: !!stems, stemModel: stems ? models.getModel(stems.model).id : null };
 });
 
 // --- Export processed audio / audio+video ---
-function runExportWorker(job, onProgress) {
-  return new Promise((resolve, reject) => {
-    const child = utilityProcess.fork(path.join(__dirname, 'export-worker.js'));
-    let settled = false;
-    const finish = (fn, arg) => { if (settled) return; settled = true; try { child.kill(); } catch {} fn(arg); };
-    child.on('message', (msg) => {
-      if (!msg) return;
-      if (msg.type === 'progress') onProgress(msg.payload);
-      else if (msg.type === 'done') finish(resolve, msg.outPath);
-      else if (msg.type === 'error') finish(reject, new Error(msg.message || 'export fallito'));
-    });
-    child.on('exit', (code) => { if (!settled) finish(reject, new Error(`export terminato (codice ${code})`)); });
-    child.postMessage(job);
-  });
-}
 
 ipcMain.handle('export:render', async (evt, opts) => {
   const { filePath, mode, settings, useStems, suggestedName, modelId } = opts;
@@ -322,7 +327,7 @@ ipcMain.handle('export:render', async (evt, opts) => {
   if (res.canceled || !res.filePath) return null;
 
   const cacheDir = await stemCacheDir(filePath, modelId || models.DEFAULT_MODEL);
-  await runExportWorker({
+  await runWorker('export-worker.js', {
     filePath,
     ffmpegPath: ffmpegPath(),
     wasmPath: path.join(__dirname, '..', 'renderer', 'dist', 'rubberband.wasm'),
@@ -452,6 +457,7 @@ if (!app.requestSingleInstanceLock()) {
     // (copia scrivibile in data/) così i download non restano fermi a una
     // versione bundled vecchia tra un rilascio e l'altro dell'app.
     youtube.maybeUpdateYtDlp().catch(() => {});
+    pruneOldCache().catch(() => {});
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

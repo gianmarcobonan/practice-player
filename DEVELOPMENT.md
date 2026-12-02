@@ -28,13 +28,14 @@ Su Windows lo script scarica anche `vc_redist.x64.exe` in `build/`: `build/insta
 - `src/renderer/app/` — UI + motore di riproduzione (sorgente, bundlata da esbuild).
 - `src/renderer/worklet/engine-processor.js` — AudioWorklet con **rubberband-wasm** (time-stretch + pitch-shift real-time; usa due istanze Rubber Band in lockstep per bypassare il pitch sulla batteria).
 - `bin/` — `ffmpeg` + `yt-dlp` (inclusi nell'app; `.exe` su Windows, static build su Linux, `bin/mac-{x64,arm64}/` su macOS).
-- `scripts/` — build del renderer, fetch binari e test (`test-rubberband.mjs`, `test-tuning.mjs`, `test-separate.cjs`, `smoke-test-mac.sh`).
+- `scripts/` — build del renderer, fetch binari e test (`test-rubberband.mjs`, `test-tuning.mjs`, `test-project.cjs`, `test-separate.cjs`, `smoke-test-mac.sh`).
 
 ## Test rapidi
 
 ```sh
 node scripts/test-rubberband.mjs        # verifica pitch/tempo (FFT)
 node scripts/test-tuning.mjs            # verifica stima intonazione
+node scripts/test-project.cjs           # verifica formato .ppx (salva/apri, nomi ostili)
 node scripts/test-separate.cjs run <f>  # verifica separazione (richiede i modelli)
 ```
 

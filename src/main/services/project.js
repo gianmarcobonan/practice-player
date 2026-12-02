@@ -55,19 +55,20 @@ async function save(mediaPath, settings, outPath, stemPack, chords) {
   head.writeUInt32LE(header.length, 4);
 
   const tmp = outPath + '.part';
-  const out = fs.createWriteStream(tmp);
-  out.write(head);
-  out.write(header);
-  // Stream the media without closing the stream, then append the stem blobs.
-  await new Promise((resolve, reject) => {
-    const rs = fs.createReadStream(mediaPath);
-    rs.on('error', reject);
-    rs.on('end', resolve);
-    rs.on('data', (c) => out.write(c));
-  });
-  if (stemPack) for (const b of stemPack.blobs) out.write(b.buffer);
-  await new Promise((resolve, reject) => { out.on('error', reject); out.end(resolve); });
-  fs.renameSync(tmp, outPath);
+  try {
+    // One pipeline: backpressure + error handling for the whole write (a disk-full
+    // error used to be an uncaught exception in the main process).
+    await pipeline(async function* () {
+      yield head;
+      yield header;
+      for await (const c of fs.createReadStream(mediaPath)) yield c;
+      if (stemPack) for (const b of stemPack.blobs) yield b.buffer;
+    }, fs.createWriteStream(tmp));
+    fs.renameSync(tmp, outPath);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
   return outPath;
 }
 
@@ -81,6 +82,7 @@ function readHeader(ppxPath) {
       throw new Error('File di progetto non valido (intestazione mancante).');
     }
     const headerLen = head.readUInt32LE(4);
+    if (8 + headerLen > fs.fstatSync(fd).size) throw new Error('File di progetto non valido (intestazione troncata).');
     const hbuf = Buffer.alloc(headerLen);
     fs.readSync(fd, hbuf, 0, headerLen, 8);
     const meta = JSON.parse(hbuf.toString('utf8'));
@@ -91,22 +93,27 @@ function readHeader(ppxPath) {
 }
 
 // Extract the media to a stable folder under extractRoot and return its path +
-// settings. The same .ppx always extracts to the same path (keyed by size+mtime),
-// so re-opening reuses the file and any stem cache derived from it.
+// settings. The same .ppx path always extracts to the same folder (keyed by path
+// only: keying by mtime left a full media copy behind after every save).
 async function load(ppxPath, extractRoot) {
   const { meta, mediaOffset } = readHeader(ppxPath);
   const st = fs.statSync(ppxPath);
-  const key = crypto.createHash('sha1')
-    .update(`${ppxPath}|${st.size}|${Math.round(st.mtimeMs)}`)
-    .digest('hex').slice(0, 16);
+  const key = crypto.createHash('sha1').update(path.resolve(ppxPath)).digest('hex').slice(0, 16);
 
   const dir = path.join(extractRoot, key);
   fs.mkdirSync(dir, { recursive: true });
-  const mediaPath = path.join(dir, meta.media.name);
+  // The header comes from a possibly foreign file: never let its name leave `dir`.
+  const name = path.basename(String((meta.media && meta.media.name) || ''));
+  if (!name || name === '.' || name === '..') throw new Error('File di progetto non valido (nome media).');
+  const mediaPath = path.join(dir, name);
 
-  // Re-extract only if missing or the wrong size. Read exactly media.size bytes
-  // (the stem blobs, if any, follow the media and must not leak into it).
-  const ok = fs.existsSync(mediaPath) && fs.statSync(mediaPath).size === meta.media.size;
+  // Re-extract if missing, the wrong size, or older than the .ppx (re-saved).
+  // Read exactly media.size bytes (the stem blobs follow and must not leak in).
+  let ok = false;
+  try {
+    const ms = fs.statSync(mediaPath);
+    ok = ms.size === meta.media.size && ms.mtimeMs >= st.mtimeMs;
+  } catch { /* missing */ }
   if (!ok) {
     const tmp = mediaPath + '.part';
     await pipeline(
@@ -138,10 +145,10 @@ async function load(ppxPath, extractRoot) {
   return {
     mediaPath,
     settings: meta.settings || {},
-    name: meta.media.name,
+    name,
     stems,
     chords: meta.chords || null
   };
 }
 
-module.exports = { save, load, readHeader, MAGIC };
+module.exports = { save, load };

@@ -179,7 +179,11 @@ function httpsGetFile(url, dest, redirects = 0) {
   });
 }
 
+// The version check spawns yt-dlp twice synchronously (~1 s each, blocking the
+// main process), so do it once per run.
+let userCopyReady = false;
 function ensureUserCopy() {
+  if (userCopyReady && fs.existsSync(userYtDlpPath())) return userYtDlpPath();
   const bundled = bundledYtDlpPath();
   const user = userYtDlpPath();
   fs.mkdirSync(path.dirname(user), { recursive: true });
@@ -199,6 +203,7 @@ function ensureUserCopy() {
     fs.copyFileSync(bundled, user);
     chmodIfNeeded(user);
   }
+  userCopyReady = true;
   return user;
 }
 
@@ -385,8 +390,6 @@ function runDownload(url, mode, onProgress, extraArgs) {
 //    audio engine, and playable in the <video> element for song tutorials).
 // onProgress(percent 0..100) is called during the download.
 async function download(url, mode, onProgress) {
-  // Back-compat: download(url, onProgress) still works (mode defaults to audio).
-  if (typeof mode === 'function') { onProgress = mode; mode = 'audio'; }
   await prepareYtDlp();
   try {
     return await runDownload(url, mode, onProgress, YT_CLIENT_ARGS);

@@ -124,10 +124,8 @@ async function ensureModels(modelDir, model, onProgress) {
   }
 }
 
-const sessionCache = new Map(); // key: modelDir|id -> InferenceSession[]
+// Each separation runs in a fresh worker process, so sessions are not cached.
 async function loadSessions(modelDir, model) {
-  const key = modelDir + '|' + model.id;
-  if (sessionCache.has(key)) return sessionCache.get(key);
   const runtime = loadOrt();
   const opts = {
     executionProviders: ['cpu'],
@@ -139,7 +137,6 @@ async function loadSessions(modelDir, model) {
   for (const f of model.files) {
     sessions.push(await runtime.InferenceSession.create(path.join(modelDir, f.name), opts));
   }
-  sessionCache.set(key, sessions);
   return sessions;
 }
 
@@ -250,4 +247,4 @@ function readCache(cacheDir) {
   return { stems, total: meta.total, sources, sr: meta.sr || SR };
 }
 
-module.exports = { SR, ensureModels, separateChannels, writeCache, readCache, makeWindow, N, STRIDE };
+module.exports = { SR, ensureModels, separateChannels, writeCache, readCache };

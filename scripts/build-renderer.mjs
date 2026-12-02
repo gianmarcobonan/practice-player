@@ -1,5 +1,5 @@
 // Bundles the renderer code with esbuild.
-//  - app:    ESM bundle loaded by index.html (UI + transport + wavesurfer)
+//  - app:    ESM bundle loaded by index.html (UI + transport)
 //  - worklet: IIFE bundle loaded via audioWorklet.addModule (classic script scope)
 // Also copies the Rubber Band wasm next to the bundles so it can be fetched at runtime.
 
